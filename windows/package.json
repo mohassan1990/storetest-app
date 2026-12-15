@@ -1,0 +1,58 @@
+{
+  "name": "page-app",
+  "productName": "Page App",
+  "version": "1.0.0",
+  "description": "نافذة سطح مكتب بتفتح صفحة واحدة",
+  "main": "main.js",
+  "author": "Magmo3t El3mal",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --publish never"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.magmo3t.page",
+    "productName": "Page App",
+    "executableName": "PageApp",
+    "copyright": "Magmo3t El3mal",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "offline.html",
+      "app.config.json",
+      "icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "page-${version}-setup.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Page App",
+      "uninstallDisplayName": "Page App",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "page-${version}-setup.exe"
+    }
+  }
+}
