@@ -1,0 +1,14 @@
+# build output
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+windows/node_modules/
+windows/dist/
+out/
+build-payload.json
+
+# ممنوع تتنسخ في الريبو
+android/keystore.properties
+*.jks
+*.keystore
