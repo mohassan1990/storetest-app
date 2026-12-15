@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- app_name و base_url بيتولدوا من android/app-config.properties وقت البناء -->
+    <string name="offline_title">مفيش اتصال بالإنترنت</string>
+    <string name="offline_body">اتأكد من الشبكة وجرب تاني.</string>
+    <string name="retry">جرّب تاني</string>
+    <string name="press_back_again">دوس رجوع تاني للخروج</string>
+    <string name="download_started">بدأ التنزيل</string>
+    <string name="download_failed">مش قادر أنزّل الملف ده</string>
+    <string name="no_app_for_link">مفيش تطبيق على الجهاز يفتح اللينك ده</string>
+</resources>
