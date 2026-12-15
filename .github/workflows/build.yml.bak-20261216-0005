@@ -1,0 +1,274 @@
+name: build
+
+# بينادى من اللوحة بـ repository_dispatch (event_type = build)، أو من تبويب Actions يدويًا للتجربة.
+on:
+  repository_dispatch:
+    types: [build]
+  workflow_dispatch:
+    inputs:
+      id:
+        description: 'معرّف البناء (بيستخدم في tag build-<id>)'
+        required: true
+        default: 'test-1'
+      name:
+        description: 'اسم التطبيق'
+        required: true
+        default: 'صفحة'
+      url:
+        description: 'اللينك اللي التطبيق يفتحه'
+        required: true
+        default: 'https://magmo3t-el3mal-build.ct.ws/'
+      pkg:
+        description: 'applicationId'
+        required: true
+        default: 'com.magmo3t.page'
+      type:
+        description: 'android أو windows أو both'
+        required: true
+        default: 'both'
+      version_code:
+        description: 'رقم النسخة لأندرويد'
+        required: false
+        default: ''
+      version_name:
+        description: 'اسم النسخة'
+        required: false
+        default: ''
+      icon_b64:
+        description: 'أيقونة PNG بترميز base64 (اختياري)'
+        required: false
+        default: ''
+      icon_url:
+        description: 'لينك أيقونة PNG (اختياري، أفضل من base64)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.event.client_payload.id || github.event.inputs.id || 'manual' }}
+  cancel-in-progress: false
+
+jobs:
+  config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      id: ${{ steps.cfg.outputs.id }}
+      type: ${{ steps.cfg.outputs.type }}
+      name: ${{ steps.cfg.outputs.name }}
+      pkg: ${{ steps.cfg.outputs.pkg }}
+      url: ${{ steps.cfg.outputs.url }}
+      version_name: ${{ steps.cfg.outputs.version_name }}
+      version_code: ${{ steps.cfg.outputs.version_code }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: اقرأ الطلب وتحقّق منه
+        id: cfg
+        env:
+          PAYLOAD: ${{ toJSON(github.event.client_payload) }}
+          INPUTS: ${{ toJSON(inputs) }}
+        run: python3 scripts/apply_config.py
+
+      - name: ملخص الطلب
+        run: |
+          echo "build id : ${{ steps.cfg.outputs.id }}"
+          echo "type     : ${{ steps.cfg.outputs.type }}"
+          echo "name     : ${{ steps.cfg.outputs.name }}"
+          echo "url      : ${{ steps.cfg.outputs.url }}"
+          echo "pkg      : ${{ steps.cfg.outputs.pkg }}"
+
+  android:
+    needs: config
+    if: ${{ needs.config.outputs.type == 'android' || needs.config.outputs.type == 'both' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      sign: ${{ steps.sign.outputs.mode }}
+    env:
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+      KS_PASS: ${{ secrets.KS_PASS }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASS: ${{ secrets.KEY_PASS }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # HIS 15 Dec: شلنا android-actions/setup-android@v3 لأنه بيدوّر على باكدج قديم اسمه tools
+      # (Warning: Failed to find package 'tools') وبيفشل الـjob قبل البناء.
+      # الـrunner فيه Android SDK و cmdline-tools جاهزين، فبنستخدم sdkmanager مباشرة.
+      - name: ثبّت مكونات Android SDK
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(ls -d "$ANDROID_SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          fi
+          echo "sdkmanager: $SDKMANAGER"
+          test -n "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: اكتب إعدادات التطبيق
+        env:
+          PAYLOAD: ${{ toJSON(github.event.client_payload) }}
+          INPUTS: ${{ toJSON(inputs) }}
+          PYTHONIOENCODING: utf-8
+        run: python3 scripts/apply_config.py
+
+      - name: حدد طريقة التوقيع
+        id: sign
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "suffix=" >> "$GITHUB_OUTPUT"
+            echo "### توقيع الـAPK: مفتاحك" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "suffix=-debug" >> "$GITHUB_OUTPUT"
+            echo "::warning::الأسرار مش كاملة (KEYSTORE_B64/KS_PASS/KEY_ALIAS/KEY_PASS)، فالـAPK هيتوقّع بمفتاح الـdebug."
+            { echo "### توقيع الـAPK: debug"; echo ""; echo "الأسرار مش كاملة، فالملف ده **مش للنشر**. ارفع أسرار التوقيع من اللوحة وأعد البناء."; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: جهّز مفتاح التوقيع
+        if: ${{ steps.sign.outputs.mode == 'release' }}
+        run: |
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          {
+            echo "storeFile=$RUNNER_TEMP/release.jks"
+            echo "storePassword=$KS_PASS"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASS"
+          } > android/keystore.properties
+          chmod 600 android/keystore.properties
+          echo "keystore: جاهز"
+
+      - name: تنبيه لو مفيش مفتاح
+        if: ${{ steps.sign.outputs.mode == 'debug' }}
+        run: 'echo "::warning::بناء debug: الـAPK مش موقّع بمفتاحك ومش للنشر."' 
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: بناء APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace assembleRelease
+
+      - name: جهّز الملف
+        run: |
+          mkdir -p out
+          APK=$(find android/app/build/outputs/apk/release -name '*.apk' | head -1)
+          if [ -z "$APK" ]; then echo "مفيش APK اتولد"; exit 1; fi
+          cp "$APK" "out/page-${{ needs.config.outputs.id }}${{ steps.sign.outputs.suffix }}.apk"
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  windows:
+    needs: config
+    if: ${{ needs.config.outputs.type == 'windows' || needs.config.outputs.type == 'both' }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+
+      - name: اكتب إعدادات التطبيق
+        env:
+          PAYLOAD: ${{ toJSON(github.event.client_payload) }}
+          INPUTS: ${{ toJSON(inputs) }}
+          PYTHONIOENCODING: utf-8
+        run: python scripts/apply_config.py
+
+      - name: ثبّت الحزم
+        working-directory: windows
+        run: npm ci
+
+      - name: بناء exe
+        working-directory: windows
+        run: npm run dist
+
+      - name: جهّز الملف
+        shell: bash
+        run: |
+          mkdir -p out
+          EXE=$(ls windows/dist/*.exe | head -1)
+          if [ -z "$EXE" ]; then echo "مفيش exe اتولد"; exit 1; fi
+          cp "$EXE" "out/page-${{ needs.config.outputs.id }}-setup.exe"
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: [config, android, windows]
+    if: ${{ always() && needs.config.result == 'success' && (needs.android.result == 'success' || needs.windows.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: رتّب الملفات
+        run: |
+          mkdir -p out
+          find artifacts -type f \( -name '*.apk' -o -name '*.exe' \) -exec cp {} out/ \;
+          ls -l out
+
+      - name: اكتب result.json
+        run: |
+          python3 scripts/make_result.py \
+            --artifacts out \
+            --out out/result.json \
+            --id "${{ needs.config.outputs.id }}" \
+            --repo "${{ github.repository }}" \
+            --name "${{ needs.config.outputs.name }}" \
+            --url "${{ needs.config.outputs.url }}" \
+            --pkg "${{ needs.config.outputs.pkg }}" \
+            --type "${{ needs.config.outputs.type }}" \
+            --version-name "${{ needs.config.outputs.version_name }}" \
+            --version-code "${{ needs.config.outputs.version_code }}" \
+            --debug "${{ needs.android.outputs.sign == 'debug' && 'yes' || 'no' }}"
+
+      - name: اعمل release وارفع الملفات
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: build-${{ needs.config.outputs.id }}
+          APP_NAME: ${{ needs.config.outputs.name }}
+          APP_URL: ${{ needs.config.outputs.url }}
+          APP_PKG: ${{ needs.config.outputs.pkg }}
+        run: |
+          NOTES=$(printf 'بناء %s\n\nالاسم: %s\nاللينك: %s\nالحزمة: %s\n\nالملفات:\n%s\n' \
+            "$TAG" "$APP_NAME" "$APP_URL" "$APP_PKG" "$(ls out)")
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber
+          else
+            gh release create "$TAG" out/* --title "$APP_NAME $TAG" --notes "$NOTES"
+          fi
+          echo "release: https://github.com/${{ github.repository }}/releases/tag/$TAG"
